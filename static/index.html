@@ -1,0 +1,575 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ambulance Dispatcher</title>
+<script>
+  (function () {
+    var t = null;
+    try { t = localStorage.getItem('theme'); } catch (e) {}
+    if (!t) t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    document.documentElement.classList.toggle('dark', t === 'dark');
+  })();
+</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://cdn.tailwindcss.com"></script>
+<script>
+  tailwind.config = {
+    darkMode: 'class',
+    theme: { extend: {
+      fontFamily: { display: ['"Barlow Condensed"', 'sans-serif'], sans: ['"IBM Plex Sans"', 'system-ui', 'sans-serif'] },
+      colors: { night: { 950: '#080d18', 900: '#0f1626', 800: '#1a2438', 700: '#2a3650' } }
+    } }
+  };
+</script>
+<style type="text/tailwindcss">
+  @layer components {
+    .panel { @apply rounded-lg border border-slate-200 bg-white dark:border-night-700 dark:bg-night-900; }
+    .field { @apply w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm dark:border-night-700 dark:bg-night-950 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500; }
+    .lbl { @apply mb-1 block text-sm font-medium text-slate-700 dark:text-slate-300; }
+    .btn { @apply inline-flex items-center justify-center gap-2 rounded-md px-4 py-2 text-sm font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500 disabled:cursor-not-allowed disabled:opacity-50; }
+    .btn-primary { @apply bg-red-600 text-white hover:bg-red-700; }
+    .btn-ghost { @apply border border-slate-300 hover:bg-slate-100 dark:border-night-700 dark:hover:bg-night-800; }
+    .chip { @apply inline-flex items-center rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700 dark:bg-night-800 dark:text-slate-300; }
+    .tab { @apply rounded-md px-3.5 py-1.5 text-sm font-semibold text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-night-800; }
+    .tab[aria-selected=true] { @apply bg-red-600 text-white hover:bg-red-600 dark:hover:bg-red-600; }
+    .muted { @apply text-slate-500 dark:text-slate-400; }
+  }
+  body { font-feature-settings: "tnum"; }
+  .sev { border: 1px solid #cbd5e1; border-radius: 6px; padding: .45rem .5rem; font-weight: 600; font-size: .875rem; flex: 1; }
+  .dark .sev { border-color: #2a3650; }
+  .sev[data-sev=Critical].active { background: #dc2626; border-color: #dc2626; color: #fff; }
+  .sev[data-sev=Urgent].active { background: #f59e0b; border-color: #f59e0b; color: #1c1100; }
+  .sev[data-sev=Moderate].active { background: #0d9488; border-color: #0d9488; color: #fff; }
+  .pin { width: 34px; height: 34px; border-radius: 50%; border: 3px solid #fff; color: #fff; font: 700 15px 'Barlow Condensed', sans-serif; display: grid; place-items: center; box-shadow: 0 2px 6px rgba(0,0,0,.45); }
+  .pin-green { background: #16a34a; } .pin-yellow { background: #d97706; } .pin-red { background: #dc2626; }
+  .pin.ranked { width: 40px; height: 40px; font-size: 19px; outline: 3px solid rgba(15,23,42,.55); }
+  .pickup { width: 22px; height: 22px; border-radius: 50%; background: #dc2626; border: 3px solid #fff; box-shadow: 0 0 0 0 rgba(220,38,38,.6); animation: ping 1.8s infinite; }
+  .amb { font-size: 26px; line-height: 32px; text-align: center; filter: drop-shadow(0 2px 3px rgba(0,0,0,.5)); }
+  @keyframes ping { 70% { box-shadow: 0 0 0 16px rgba(220,38,38,0); } 100% { box-shadow: 0 0 0 0 rgba(220,38,38,0); } }
+  .dark .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(.92) contrast(.9); }
+  .dark .leaflet-popup-content-wrapper, .dark .leaflet-popup-tip { background: #0f1626; color: #e2e8f0; }
+  .eta { font-family: 'Barlow Condensed', sans-serif; font-weight: 700; line-height: .9; }
+  .siren { width: 14px; height: 14px; border-radius: 50%; background: #dc2626; display: inline-block; animation: ping 1.8s infinite; }
+  .flash { animation: flash 1.2s ease-out 2; }
+  @keyframes flash { 0% { box-shadow: 0 0 0 0 rgba(220,38,38,.7); } 100% { box-shadow: 0 0 0 14px rgba(220,38,38,0); } }
+  @media (prefers-reduced-motion: reduce) { .pickup, .siren, .flash { animation: none; } }
+  input[type=number] { -moz-appearance: textfield; }
+</style>
+</head>
+<body class="min-h-screen bg-slate-100 font-sans text-slate-900 dark:bg-night-950 dark:text-slate-100">
+
+<header class="sticky top-0 z-[1100] border-b border-slate-200 bg-white/90 backdrop-blur dark:border-night-700 dark:bg-night-900/90">
+  <div class="mx-auto flex max-w-[1600px] flex-wrap items-center gap-3 px-4 py-2.5">
+    <div class="flex items-center gap-2.5"><span class="siren"></span><h1 class="font-display text-2xl font-bold tracking-wide">Ambulance Dispatcher</h1></div>
+    <nav id="tabs" class="ml-1 flex flex-wrap gap-1" role="tablist" aria-label="Views">
+      <button class="tab" role="tab" data-tab="dispatch" aria-selected="true">Dispatch console</button>
+      <button class="tab" role="tab" data-tab="er" aria-selected="false">ER command board <span id="erBadge" class="ml-1 hidden rounded-full bg-red-600 px-1.5 text-xs text-white"></span></button>
+      <button class="tab" role="tab" data-tab="admin" aria-selected="false">Network capacity</button>
+    </nav>
+    <div class="ml-auto flex items-center gap-3 text-sm">
+      <span id="aiMode" class="chip">AI: checking</span>
+      <span class="flex items-center gap-1.5"><span id="wsDot" class="h-2.5 w-2.5 rounded-full bg-slate-400"></span><span id="wsText" class="muted">Connecting</span></span>
+      <button id="themeBtn" class="btn btn-ghost !px-3" aria-label="Switch light or dark theme">Theme</button>
+    </div>
+  </div>
+</header>
+
+<main class="mx-auto max-w-[1600px] p-4">
+
+  <!-- ============ DISPATCH CONSOLE ============ -->
+  <section id="view-dispatch" class="grid gap-4 lg:grid-cols-[430px_minmax(0,1fr)]">
+    <div class="space-y-4 lg:max-h-[calc(100vh-90px)] lg:overflow-y-auto lg:pr-1">
+      <form id="intake" class="panel space-y-4 p-4" novalidate>
+        <h2 class="font-display text-xl font-semibold">Emergency intake</h2>
+        <div class="grid grid-cols-2 gap-3">
+          <div><label class="lbl" for="age">Patient age</label><input id="age" type="number" min="0" max="120" value="58" class="field" required></div>
+          <div><label class="lbl" for="gender">Gender</label>
+            <select id="gender" class="field"><option>Male</option><option>Female</option><option>Other</option></select></div>
+        </div>
+        <div>
+          <label class="lbl" for="desc">What is happening?</label>
+          <textarea id="desc" rows="3" class="field" maxlength="1000" placeholder="58yo male with acute chest pain and sweating" required></textarea>
+          <div id="examples" class="mt-2 flex flex-wrap gap-1.5"></div>
+        </div>
+        <div>
+          <span class="lbl">Severity</span>
+          <div id="sevGroup" class="flex gap-2" role="group" aria-label="Severity">
+            <button type="button" class="sev active" data-sev="Critical">Critical</button>
+            <button type="button" class="sev" data-sev="Urgent">Urgent</button>
+            <button type="button" class="sev" data-sev="Moderate">Moderate</button>
+          </div>
+        </div>
+        <div>
+          <label class="lbl" for="zone">Pickup location</label>
+          <select id="zone" class="field"><option value="">Choose a zone or click the map</option></select>
+          <p id="pickupText" class="muted mt-1.5 text-sm">No pickup set. Click anywhere on the map to drop a pin.</p>
+        </div>
+        <button id="analyzeBtn" type="submit" class="btn btn-primary w-full">Analyze and find hospital</button>
+      </form>
+      <div id="triageOut"></div>
+      <div id="recsOut" class="space-y-3"></div>
+      <div id="dispatchOut"></div>
+    </div>
+
+    <div class="panel relative overflow-hidden">
+      <div id="map" class="h-[62vh] min-h-[420px] w-full lg:h-[calc(100vh-90px)]" role="application" aria-label="Map of pickup point and hospitals"></div>
+      <div class="absolute bottom-3 left-3 z-[500] rounded-md border border-slate-200 bg-white/95 px-3 py-2 text-xs shadow dark:border-night-700 dark:bg-night-900/95">
+        <div class="mb-1 font-semibold" id="legendTitle">Bed capacity</div>
+        <div class="flex items-center gap-1.5"><span class="h-3 w-3 rounded-full bg-green-600"></span>Healthy</div>
+        <div class="flex items-center gap-1.5"><span class="h-3 w-3 rounded-full bg-amber-600"></span>Limited (2 or fewer, or under 25%)</div>
+        <div class="flex items-center gap-1.5"><span class="h-3 w-3 rounded-full bg-red-600"></span>Full</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ ER BOARD ============ -->
+  <section id="view-er" class="hidden space-y-4">
+    <div class="flex flex-wrap items-end gap-4">
+      <div class="min-w-[260px]"><label class="lbl" for="erHospital">Receiving hospital</label><select id="erHospital" class="field"></select></div>
+      <div id="erStats" class="flex flex-wrap gap-3"></div>
+    </div>
+    <div class="grid gap-4 xl:grid-cols-2">
+      <div><h2 class="mb-2 font-display text-xl font-semibold">Inbound ambulances <span id="inCount" class="muted"></span></h2><div id="colInbound" class="space-y-3"></div></div>
+      <div><h2 class="mb-2 font-display text-xl font-semibold">At the door <span id="doorCount" class="muted"></span></h2><div id="colDoor" class="space-y-3"></div></div>
+    </div>
+    <div><h2 class="mb-2 font-display text-xl font-semibold">Recently completed</h2><div id="colDone" class="grid gap-2 md:grid-cols-2 xl:grid-cols-3"></div></div>
+  </section>
+
+  <!-- ============ ADMIN ============ -->
+  <section id="view-admin" class="hidden space-y-3">
+    <div class="flex flex-wrap items-center gap-3">
+      <div><h2 class="font-display text-xl font-semibold">Hospital network capacity</h2>
+        <p class="muted text-sm">Edit free beds. Every change updates the map and re-ranks open recommendations in real time.</p></div>
+      <button id="resetBtn" class="btn btn-ghost ml-auto">Reset demo data</button>
+    </div>
+    <div class="panel overflow-x-auto">
+      <table class="w-full min-w-[820px] text-sm">
+        <thead class="border-b border-slate-200 text-left dark:border-night-700"><tr>
+          <th class="p-3">Hospital</th><th class="p-3">ICU beds free</th><th class="p-3">Ventilators free</th><th class="p-3">General ER beds free</th><th class="p-3">Quick actions</th></tr></thead>
+        <tbody id="adminBody"></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+
+<div id="toasts" class="fixed bottom-4 right-4 z-[2000] flex w-[340px] max-w-[calc(100vw-2rem)] flex-col gap-2" aria-live="polite"></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+(() => {
+'use strict';
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const state = { hospitals: [], alerts: [], zones: [], pickup: null, severity: 'Critical', triage: null, payload: null,
+  selected: 0, dispatched: null, erHospital: 'all', routePts: [], anim: 0, tab: 'dispatch' };
+const WARD = { icu: 'ICU', er: 'ER' };
+const statusOf = (a, t) => a <= 0 ? 'red' : (a <= 2 || (t && a / t < 0.25)) ? 'yellow' : 'green';
+const STATUS_TEXT = { green: 'text-green-600 dark:text-green-400', yellow: 'text-amber-600 dark:text-amber-400', red: 'text-red-600 dark:text-red-400' };
+const BAR = { green: 'bg-green-600', yellow: 'bg-amber-500', red: 'bg-red-600' };
+
+const EXAMPLES = [
+  { label: 'Chest pain', age: 58, gender: 'Male', sev: 'Critical', text: '58yo male with acute chest pain and sweating' },
+  { label: 'Stroke signs', age: 67, gender: 'Female', sev: 'Critical', text: '67-year-old woman with sudden facial droop, slurred speech and left arm weakness' },
+  { label: 'Road accident', age: 24, gender: 'Male', sev: 'Critical', text: '24yo male motorcycle collision, severe bleeding from the leg, drifting in and out of consciousness' },
+  { label: 'Fall', age: 34, gender: 'Female', sev: 'Moderate', text: '34yo female fell from a ladder, suspected wrist fracture, alert and talking' },
+];
+
+function toast(msg, kind = 'info') {
+  const el = document.createElement('div');
+  const tone = kind === 'error' ? 'border-red-500' : kind === 'ok' ? 'border-green-500' : 'border-slate-400';
+  el.className = `panel border-l-4 ${tone} px-3 py-2 text-sm shadow-lg`;
+  el.textContent = msg;
+  $('#toasts').append(el);
+  setTimeout(() => el.remove(), 5000);
+}
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, { headers: { 'Content-Type': 'application/json' }, ...opts });
+  if (!res.ok) {
+    const d = await res.json().catch(() => ({}));
+    const msg = Array.isArray(d.detail) ? 'Check the form: ' + d.detail.map(x => `${x.loc.slice(-1)} ${x.msg}`).join('; ')
+      : (d.detail || `Request failed (${res.status})`);
+    const err = new Error(msg); err.status = res.status; throw err;
+  }
+  return res.json();
+}
+
+/* ---------------- theme + tabs ---------------- */
+$('#themeBtn').onclick = () => {
+  const dark = !document.documentElement.classList.contains('dark');
+  document.documentElement.classList.toggle('dark', dark);
+  try { localStorage.setItem('theme', dark ? 'dark' : 'light'); } catch (e) {}
+};
+function showTab(name) {
+  state.tab = name;
+  $$('[data-tab]').forEach(b => b.setAttribute('aria-selected', b.dataset.tab === name));
+  ['dispatch', 'er', 'admin'].forEach(t => $('#view-' + t).classList.toggle('hidden', t !== name));
+  if (name === 'dispatch') setTimeout(() => map.invalidateSize(), 50);
+  if (name === 'er') { renderER(); }
+}
+$('#tabs').addEventListener('click', e => { const b = e.target.closest('[data-tab]'); if (b) showTab(b.dataset.tab); });
+
+/* ---------------- map ---------------- */
+const map = L.map('map').setView([20, 78], 5);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap contributors' }).addTo(map);
+const pinLayer = L.layerGroup().addTo(map);
+const routeLayer = L.layerGroup().addTo(map);
+let pickupMarker = null, ambMarker = null, routeToken = 0;
+
+map.on('click', e => { if (state.dispatched) return; setPickup(e.latlng.lat, e.latlng.lng, 'Pin dropped on map'); $('#zone').value = ''; });
+
+function setPickup(lat, lng, label) {
+  state.pickup = { lat, lng };
+  $('#pickupText').textContent = `${label}: ${lat.toFixed(4)}, ${lng.toFixed(4)}`;
+  if (pickupMarker) pickupMarker.setLatLng([lat, lng]);
+  else pickupMarker = L.marker([lat, lng], { icon: L.divIcon({ className: '', html: '<div class="pickup"></div>', iconSize: [22, 22], iconAnchor: [11, 11] }), zIndexOffset: 900 }).addTo(map);
+}
+
+function renderPins() {
+  pinLayer.clearLayers();
+  const ward = state.triage?.assessment.ward;
+  const ranks = Object.fromEntries((state.triage?.recommendations || []).map(r => [r.hospital_id, r.rank]));
+  $('#legendTitle').textContent = ward ? `${WARD[ward]} bed capacity` : 'Bed capacity (ICU + ER)';
+  state.hospitals.forEach(h => {
+    const a = ward ? h[ward + '_available'] : h.icu_available + h.er_available;
+    const t = ward ? h[ward + '_total'] : h.icu_total + h.er_total;
+    const rank = ranks[h.id];
+    const icon = L.divIcon({ className: '', html: `<div class="pin pin-${statusOf(a, t)} ${rank ? 'ranked' : ''}">${rank || 'H'}</div>`,
+      iconSize: [40, 40], iconAnchor: [20, 20] });
+    const m = L.marker([h.lat, h.lng], { icon, zIndexOffset: rank ? 600 - rank : 0, title: h.name });
+    m.bindPopup(`<strong>${esc(h.name)}</strong><br>${esc(h.address)}<br>Trauma level ${h.trauma_level}${h.has_cath_lab ? ' | Cath lab' : ''}${h.has_stroke_unit ? ' | Stroke unit' : ''}<br>
+      ICU ${h.icu_available}/${h.icu_total} | Vent ${h.vent_available}/${h.vent_total} | ER ${h.er_available}/${h.er_total}`);
+    pinLayer.addLayer(m);
+  });
+}
+
+function fitAll() {
+  const pts = state.hospitals.map(h => [h.lat, h.lng]);
+  if (state.pickup) pts.push([state.pickup.lat, state.pickup.lng]);
+  if (pts.length) map.fitBounds(pts, { padding: [50, 50] });
+}
+
+async function drawRoute(rec) {
+  const token = ++routeToken;
+  routeLayer.clearLayers();
+  const from = [state.pickup.lat, state.pickup.lng], to = [rec.lat, rec.lng];
+  state.routePts = [from, to];
+  const line = L.polyline(state.routePts, { color: '#dc2626', weight: 5, opacity: .85, dashArray: '10 8' }).addTo(routeLayer);
+  map.fitBounds(line.getBounds(), { padding: [70, 70] });
+  try {   // optional: real road geometry from the free public OSRM demo server; falls back to the straight line
+    const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), 4000);
+    const r = await fetch(`https://router.project-osrm.org/route/v1/driving/${from[1]},${from[0]};${to[1]},${to[0]}?overview=full&geometries=geojson`, { signal: ctl.signal });
+    clearTimeout(timer);
+    const data = await r.json();
+    if (token !== routeToken || !data.routes?.length) return;
+    state.routePts = data.routes[0].geometry.coordinates.map(([lng, lat]) => [lat, lng]);
+    routeLayer.clearLayers();
+    const road = L.polyline(state.routePts, { color: '#dc2626', weight: 5, opacity: .9 }).addTo(routeLayer);
+    map.fitBounds(road.getBounds(), { padding: [70, 70] });
+  } catch (e) { /* offline or blocked: keep straight line */ }
+}
+
+function animateAmbulance() {
+  cancelAnimationFrame(state.anim);
+  if (ambMarker) { map.removeLayer(ambMarker); ambMarker = null; }
+  const pts = state.routePts; if (pts.length < 2) return;
+  ambMarker = L.marker(pts[0], { icon: L.divIcon({ className: '', html: '<div class="amb">🚑</div>', iconSize: [32, 32], iconAnchor: [16, 16] }), zIndexOffset: 1000 }).addTo(map);
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) { ambMarker.setLatLng(pts[pts.length - 1]); return; }
+  const seg = []; let total = 0;
+  for (let i = 1; i < pts.length; i++) { const d = map.distance(pts[i - 1], pts[i]); seg.push(d); total += d; }
+  const t0 = performance.now(), dur = 14000;
+  const step = now => {
+    const f = Math.min(1, (now - t0) / dur); let rem = f * total, i = 0;
+    while (i < seg.length - 1 && rem > seg[i]) { rem -= seg[i]; i++; }
+    const k = seg[i] ? Math.min(1, rem / seg[i]) : 1, a = pts[i], b = pts[i + 1];
+    ambMarker.setLatLng([a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k]);
+    if (f < 1) state.anim = requestAnimationFrame(step);
+  };
+  state.anim = requestAnimationFrame(step);
+}
+
+/* ---------------- intake form ---------------- */
+$('#examples').innerHTML = EXAMPLES.map((x, i) => `<button type="button" class="chip hover:bg-slate-200 dark:hover:bg-night-700" data-ex="${i}">${esc(x.label)}</button>`).join('');
+$('#examples').addEventListener('click', e => {
+  const b = e.target.closest('[data-ex]'); if (!b) return;
+  const x = EXAMPLES[b.dataset.ex];
+  $('#age').value = x.age; $('#gender').value = x.gender; $('#desc').value = x.text; setSeverity(x.sev);
+});
+function setSeverity(s) { state.severity = s; $$('.sev').forEach(b => b.classList.toggle('active', b.dataset.sev === s)); }
+$('#sevGroup').addEventListener('click', e => { const b = e.target.closest('.sev'); if (b) setSeverity(b.dataset.sev); });
+$('#zone').addEventListener('change', e => {
+  const z = state.zones[e.target.value]; if (!z) return;
+  setPickup(z.lat, z.lng, z.name); map.setView([z.lat, z.lng], 13);
+});
+
+$('#intake').addEventListener('submit', async e => {
+  e.preventDefault();
+  if (state.dispatched) return toast('Start a new emergency first.', 'error');
+  const age = parseInt($('#age').value, 10), desc = $('#desc').value.trim();
+  if (Number.isNaN(age) || age < 0 || age > 120) return toast('Enter an age between 0 and 120.', 'error');
+  if (desc.length < 3) return toast('Describe the emergency in a few words.', 'error');
+  if (!state.pickup) return toast('Set a pickup location: choose a zone or click the map.', 'error');
+  const patient = { age, gender: $('#gender').value, description: desc, severity: state.severity, pickup_lat: state.pickup.lat, pickup_lng: state.pickup.lng };
+  const btn = $('#analyzeBtn'); btn.disabled = true; btn.textContent = 'Analyzing...';
+  try {
+    const res = await api('/api/triage', { method: 'POST', body: JSON.stringify(patient) });
+    state.triage = res; state.payload = { patient, assessment: res.assessment };
+    renderTriage(); renderRecs(); renderPins();
+    if (res.recommendations.length) selectRec(0); else { routeLayer.clearLayers(); fitAll(); }
+  } catch (err) { toast(err.message, 'error'); }
+  finally { btn.disabled = false; btn.textContent = 'Analyze and find hospital'; }
+});
+
+function renderTriage() {
+  const a = state.triage?.assessment;
+  $('#triageOut').innerHTML = a ? `
+    <div class="panel space-y-2 p-4">
+      <div class="flex flex-wrap items-center gap-2">
+        <h2 class="font-display text-xl font-semibold">Triage result</h2>
+        <span class="chip !bg-red-600 !text-white">${esc(a.required_capability)}</span>
+        <span class="chip">${a.source === 'gemini' ? 'Gemini AI' : 'Rule-based'}</span>
+      </div>
+      <p class="font-medium">${esc(a.suspected_condition)}</p>
+      <p class="muted text-sm">${esc(a.rationale)}</p>
+      <div class="flex flex-wrap gap-1.5">${a.risk_flags.map(f => `<span class="chip">${esc(f)}</span>`).join('')}</div>
+      <p class="muted text-sm">Needs a ${WARD[a.ward]} bed${a.needs_ventilator ? ' and a ventilator' : ''}.</p>
+    </div>` : '';
+}
+
+function renderRecs() {
+  const t = state.triage; if (!t) { $('#recsOut').innerHTML = ''; return; }
+  if (!t.recommendations.length) { $('#recsOut').innerHTML = `<div class="panel border-red-500 p-4 text-red-700 dark:text-red-300">${esc(t.message || 'No hospital available.')}</div>`; return; }
+  $('#recsOut').innerHTML = (t.message ? `<div class="panel p-3 text-sm text-amber-700 dark:text-amber-300">${esc(t.message)}</div>` : '') +
+    t.recommendations.map((r, i) => {
+      const pct = r.beds_total ? Math.round(100 * r.beds_available / r.beds_total) : 0;
+      return `<article class="panel cursor-pointer p-4 ${i === state.selected ? 'ring-2 ring-red-500' : ''}" data-rec="${i}">
+        <div class="flex items-start gap-3">
+          <div class="pin pin-${r.capacity_status} shrink-0">${r.rank}</div>
+          <div class="min-w-0 flex-1"><h3 class="font-semibold leading-tight">${esc(r.name)}</h3><p class="muted text-sm">${esc(r.address)}</p></div>
+          <div class="text-right"><div class="eta text-5xl">${Math.round(r.eta_minutes)}<span class="text-xl"> min</span></div><div class="muted text-xs">${r.distance_km} km | score ${r.score}</div></div>
+        </div>
+        <div class="mt-3"><div class="mb-1 flex justify-between text-sm"><span>${WARD[r.ward]} beds free</span><span class="font-semibold ${STATUS_TEXT[r.capacity_status]}">${r.beds_available} / ${r.beds_total}</span></div>
+          <div class="h-1.5 rounded bg-slate-200 dark:bg-night-700"><div class="h-1.5 rounded ${BAR[r.capacity_status]}" style="width:${pct}%"></div></div></div>
+        <ul class="mt-2 flex flex-wrap gap-1.5">${r.reasons.map(x => `<li class="chip">${esc(x)}</li>`).join('')}</ul>
+        <button class="btn btn-primary mt-3 w-full" data-dispatch="${r.hospital_id}" ${state.dispatched ? 'disabled' : ''}>Dispatch ambulance to ${esc(r.name)}</button>
+      </article>`;
+    }).join('');
+}
+
+$('#recsOut').addEventListener('click', e => {
+  const d = e.target.closest('[data-dispatch]');
+  if (d) return dispatch(parseInt(d.dataset.dispatch, 10), d);
+  const c = e.target.closest('[data-rec]'); if (c) selectRec(parseInt(c.dataset.rec, 10));
+});
+
+function selectRec(i) {
+  state.selected = i; renderRecs();
+  const rec = state.triage?.recommendations[i]; if (rec && state.pickup) drawRoute(rec);
+}
+
+async function dispatch(hospitalId, btn) {
+  if (!state.payload) return;
+  btn.disabled = true; btn.textContent = 'Reserving bed...';
+  try {
+    const alert = await api('/api/dispatch', { method: 'POST', body: JSON.stringify({ ...state.payload, hospital_id: hospitalId }) });
+    state.dispatched = alert; state.payload = null;
+    renderRecs(); renderDispatched(alert); animateAmbulance();
+    toast(`Bed reserved at ${alert.hospital_name}. ER alerted.`, 'ok');
+  } catch (err) {
+    toast(err.message, 'error');
+    if (err.status === 409) rerank(true);
+    renderRecs();
+  }
+}
+
+function renderDispatched(a) {
+  $('#dispatchOut').innerHTML = `<div class="panel space-y-2 border-green-600 p-4">
+    <h2 class="font-display text-xl font-semibold text-green-700 dark:text-green-400">Ambulance dispatched</h2>
+    <p>En route to <strong>${esc(a.hospital_name)}</strong>, arriving in about <strong>${Math.round(a.eta_minutes)} min</strong>. A ${WARD[a.ward]} bed${a.ventilator_reserved ? ' and ventilator are' : ' is'} held and the ER has been alerted.</p>
+    <ul class="list-disc space-y-1 pl-5 text-sm">${a.briefing.map(b => `<li>${esc(b)}</li>`).join('')}</ul>
+    <button id="newBtn" class="btn btn-ghost w-full">Start new emergency</button></div>`;
+  $('#newBtn').onclick = newEmergency;
+}
+
+function newEmergency() {
+  cancelAnimationFrame(state.anim);
+  if (ambMarker) { map.removeLayer(ambMarker); ambMarker = null; }
+  if (pickupMarker) { map.removeLayer(pickupMarker); pickupMarker = null; }
+  routeToken++; routeLayer.clearLayers();
+  Object.assign(state, { triage: null, payload: null, dispatched: null, pickup: null, selected: 0, routePts: [] });
+  $('#triageOut').innerHTML = $('#recsOut').innerHTML = $('#dispatchOut').innerHTML = '';
+  $('#pickupText').textContent = 'No pickup set. Click anywhere on the map to drop a pin.'; $('#zone').value = '';
+  renderPins(); fitAll();
+}
+
+let rerankTimer;
+function rerank(immediate) {
+  if (!state.payload || state.dispatched) return;
+  clearTimeout(rerankTimer);
+  rerankTimer = setTimeout(async () => {
+    if (!state.payload) return;
+    try {
+      const prevId = state.triage?.recommendations[state.selected]?.hospital_id, prevTop = state.triage?.recommendations[0]?.hospital_id;
+      const res = await api('/api/rank', { method: 'POST', body: JSON.stringify(state.payload) });
+      state.triage = res;
+      const idx = res.recommendations.findIndex(r => r.hospital_id === prevId);
+      state.selected = idx >= 0 ? idx : 0;
+      renderRecs(); renderPins();
+      const top = res.recommendations[0];
+      if (top && top.hospital_id !== prevTop) { toast(`Capacity changed: best hospital is now ${top.name}.`, 'ok'); drawRoute(res.recommendations[state.selected]); }
+    } catch (e) { /* ignore */ }
+  }, immediate ? 0 : 400);
+}
+
+/* ---------------- ER board ---------------- */
+const fmtCount = (h, k) => `${h[k + '_available']}/${h[k + '_total']}`;
+function renderER() {
+  const sel = $('#erHospital');
+  const opts = '<option value="all">All hospitals</option>' + state.hospitals.map(h => `<option value="${h.id}">${esc(h.name)}</option>`).join('');
+  if (sel.dataset.sig !== opts) { sel.innerHTML = opts; sel.dataset.sig = opts; }
+  sel.value = state.erHospital;
+  const hs = state.erHospital === 'all' ? state.hospitals : state.hospitals.filter(h => String(h.id) === state.erHospital);
+  const sum = k => hs.reduce((n, h) => [n[0] + h[k + '_available'], n[1] + h[k + '_total']], [0, 0]);
+  $('#erStats').innerHTML = [['icu', 'ICU'], ['vent', 'Ventilators'], ['er', 'ER beds']].map(([k, label]) => {
+    const [a, t] = sum(k);
+    return `<div class="panel px-4 py-2"><div class="muted text-xs">${label} free</div><div class="eta text-3xl ${STATUS_TEXT[statusOf(a, t)]}">${a}<span class="muted text-base"> / ${t}</span></div></div>`;
+  }).join('');
+  const mine = state.alerts.filter(a => state.erHospital === 'all' || String(a.hospital_id) === state.erHospital);
+  const inbound = mine.filter(a => a.status === 'en_route').sort((x, y) => etaEnd(x) - etaEnd(y));
+  const door = mine.filter(a => a.status === 'arrived');
+  const done = mine.filter(a => a.status === 'completed').slice(0, 6);
+  $('#inCount').textContent = `(${inbound.length})`; $('#doorCount').textContent = `(${door.length})`;
+  $('#colInbound').innerHTML = inbound.map(alertCard).join('') || empty('No ambulances inbound. New dispatches appear here instantly.');
+  $('#colDoor').innerHTML = door.map(alertCard).join('') || empty('No patients at the door.');
+  $('#colDone').innerHTML = done.map(a => `<div class="panel p-3 text-sm"><div class="font-semibold">${esc(a.suspected_condition)}</div><div class="muted">${esc(a.hospital_name)} | ${a.patient_age}${esc(a.patient_gender[0])} | bed freed</div></div>`).join('') || empty('Nothing completed yet.');
+  const open = state.alerts.filter(a => a.status === 'en_route').length;
+  $('#erBadge').textContent = open; $('#erBadge').classList.toggle('hidden', !open);
+}
+const empty = t => `<div class="panel muted p-4 text-sm">${t}</div>`;
+const etaEnd = a => Date.parse(a.created_at) + a.eta_minutes * 60000;
+const SEV_BORDER = { Critical: 'border-l-red-600', Urgent: 'border-l-amber-500', Moderate: 'border-l-teal-600' };
+
+function alertCard(a) {
+  const acts = a.status === 'en_route'
+    ? `<button class="btn btn-ghost" data-act="arrived" data-id="${a.alert_id}">Patient arrived</button><button class="btn btn-primary" data-act="admit" data-id="${a.alert_id}">Admit / free bed</button>`
+    : `<button class="btn btn-primary" data-act="admit" data-id="${a.alert_id}">Admit / free bed</button>`;
+  return `<article id="al-${a.alert_id}" class="panel border-l-8 ${SEV_BORDER[a.severity]} p-4">
+    <div class="flex items-start justify-between gap-3">
+      <div><div class="flex flex-wrap items-center gap-1.5"><span class="chip">${esc(a.severity)}</span><span class="chip">${esc(a.capability)}</span>${a.ventilator_reserved ? '<span class="chip">Ventilator held</span>' : ''}</div>
+        <h3 class="mt-1 font-semibold">${esc(a.suspected_condition)}</h3>
+        <p class="muted text-sm">${a.patient_age}yo ${esc(a.patient_gender.toLowerCase())} | ${esc(a.hospital_name)} | ${WARD[a.ward]} bed held | case ${a.alert_id}</p></div>
+      ${a.status === 'en_route' ? `<div class="text-right"><div class="muted text-xs">Arrives in</div><div class="eta eta-count text-4xl" data-end="${etaEnd(a)}">--:--</div></div>` : '<span class="chip !bg-green-600 !text-white">At the door</span>'}
+    </div>
+    <div class="mt-3 rounded-md bg-slate-50 p-3 dark:bg-night-950"><div class="mb-1 text-sm font-semibold">ER handoff briefing <span class="muted font-normal">(${a.briefing_source === 'gemini' ? 'Gemini AI' : 'template'})</span></div>
+      <ul class="list-disc space-y-1 pl-5 text-sm">${a.briefing.map(b => `<li>${esc(b)}</li>`).join('')}</ul></div>
+    <div class="mt-3 flex flex-wrap gap-2">${acts}</div></article>`;
+}
+
+$('#view-er').addEventListener('click', async e => {
+  const b = e.target.closest('[data-act]'); if (!b) return;
+  b.disabled = true;
+  try { await api(`/api/alerts/${b.dataset.id}/${b.dataset.act}`, { method: 'POST' }); }
+  catch (err) { toast(err.message, 'error'); b.disabled = false; }
+});
+$('#erHospital').onchange = e => { state.erHospital = e.target.value; renderER(); };
+
+setInterval(() => $$('.eta-count').forEach(el => {
+  const ms = +el.dataset.end - Date.now();
+  if (ms <= 0) { el.textContent = 'Now'; return; }
+  const s = Math.ceil(ms / 1000); el.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}), 1000);
+
+function beep() {
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)(), o = ctx.createOscillator(), g = ctx.createGain();
+    o.connect(g); g.connect(ctx.destination); o.type = 'square'; g.gain.value = 0.04;
+    o.frequency.setValueAtTime(880, ctx.currentTime); o.frequency.setValueAtTime(660, ctx.currentTime + 0.18);
+    o.start(); o.stop(ctx.currentTime + 0.4);
+  } catch (e) { /* audio blocked */ }
+}
+
+/* ---------------- admin ---------------- */
+const KINDS = [['icu', 'ICU'], ['vent', 'Vent'], ['er', 'ER']];
+function bedCell(h, k) {
+  const a = h[k + '_available'], t = h[k + '_total'];
+  return `<td class="p-3"><div class="flex items-center gap-1.5">
+    <button class="btn btn-ghost !px-2.5 !py-1" data-step="-1" data-hid="${h.id}" data-kind="${k}" aria-label="Remove one ${k} bed">-</button>
+    <input type="number" min="0" max="${t}" value="${a}" class="field !w-16 text-center" data-hid="${h.id}" data-kind="${k}" aria-label="${esc(h.name)} ${k} beds free">
+    <button class="btn btn-ghost !px-2.5 !py-1" data-step="1" data-hid="${h.id}" data-kind="${k}" aria-label="Add one ${k} bed">+</button>
+    <span class="muted text-xs">of ${t}</span><span class="h-2.5 w-2.5 rounded-full ${BAR[statusOf(a, t)]}"></span></div></td>`;
+}
+function renderAdmin() {
+  if (document.activeElement && document.activeElement.closest('#adminBody') && document.activeElement.tagName === 'INPUT') return;
+  $('#adminBody').innerHTML = state.hospitals.map(h => `<tr class="border-b border-slate-100 last:border-0 dark:border-night-800">
+    <td class="p-3"><div class="font-semibold">${esc(h.name)}</div><div class="mt-1 flex flex-wrap gap-1"><span class="chip">Trauma L${h.trauma_level}</span>${h.has_cath_lab ? '<span class="chip">Cath lab</span>' : ''}${h.has_stroke_unit ? '<span class="chip">Stroke unit</span>' : ''}</div></td>
+    ${KINDS.map(([k]) => bedCell(h, k)).join('')}
+    <td class="p-3"><div class="flex gap-2"><button class="btn btn-ghost !py-1" data-full="${h.id}">Mark full</button><button class="btn btn-ghost !py-1" data-restore="${h.id}">Restore all</button></div></td></tr>`).join('');
+}
+async function putBeds(id, body) {
+  try { const h = await api(`/api/hospitals/${id}/beds`, { method: 'PUT', body: JSON.stringify(body) }); upsertHospital(h); renderAll(); rerank(); }
+  catch (err) { toast(err.message, 'error'); }
+}
+$('#adminBody').addEventListener('click', e => {
+  const s = e.target.closest('[data-step]'), f = e.target.closest('[data-full]'), r = e.target.closest('[data-restore]');
+  if (s) { const h = state.hospitals.find(x => x.id == s.dataset.hid), k = s.dataset.kind; putBeds(h.id, { [k + '_available']: Math.max(0, Math.min(h[k + '_total'], h[k + '_available'] + +s.dataset.step)) }); }
+  if (f) putBeds(f.dataset.full, { icu_available: 0, vent_available: 0, er_available: 0 });
+  if (r) { const h = state.hospitals.find(x => x.id == r.dataset.restore); putBeds(h.id, { icu_available: h.icu_total, vent_available: h.vent_total, er_available: h.er_total }); }
+});
+$('#adminBody').addEventListener('change', e => {
+  const i = e.target.closest('input[data-kind]'); if (!i) return;
+  const v = parseInt(i.value, 10); putBeds(i.dataset.hid, { [i.dataset.kind + '_available']: Number.isNaN(v) ? 0 : v });
+});
+$('#resetBtn').onclick = async () => { try { await api('/api/admin/reset', { method: 'POST' }); newEmergency(); toast('Demo data restored.', 'ok'); } catch (e) { toast(e.message, 'error'); } };
+
+/* ---------------- data sync ---------------- */
+const upsertHospital = h => { const i = state.hospitals.findIndex(x => x.id === h.id); if (i >= 0) state.hospitals[i] = h; else state.hospitals.push(h); };
+const upsertAlert = a => { const i = state.alerts.findIndex(x => x.alert_id === a.alert_id); if (i >= 0) state.alerts[i] = a; else state.alerts.unshift(a); };
+function renderAll() { renderPins(); renderER(); renderAdmin(); }
+
+async function loadAll() {
+  try {
+    const [hospitals, alerts, zones, health] = await Promise.all([api('/api/hospitals'), api('/api/alerts'), api('/api/zones'), api('/api/health')]);
+    const first = !state.hospitals.length;
+    state.hospitals = hospitals; state.alerts = alerts; state.zones = zones;
+    $('#zone').innerHTML = '<option value="">Choose a zone or click the map</option>' + zones.map((z, i) => `<option value="${i}">${esc(z.name)}</option>`).join('');
+    $('#aiMode').textContent = health.ai_mode === 'gemini' ? `AI: Gemini (${health.model})` : 'AI: rule-based fallback';
+    renderAll(); if (first) fitAll();
+  } catch (e) { toast('Could not load data: ' + e.message, 'error'); }
+}
+
+let ws, pingTimer;
+function setWs(ok) {
+  $('#wsDot').className = `h-2.5 w-2.5 rounded-full ${ok ? 'bg-green-500' : 'bg-red-500'}`;
+  $('#wsText').textContent = ok ? 'Live' : 'Reconnecting';
+}
+function connect() {
+  ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
+  ws.onopen = () => { setWs(true); loadAll(); clearInterval(pingTimer); pingTimer = setInterval(() => ws.readyState === 1 && ws.send('ping'), 25000); };
+  ws.onclose = () => { setWs(false); clearInterval(pingTimer); setTimeout(connect, 2000); };
+  ws.onmessage = ev => {
+    const m = JSON.parse(ev.data);
+    if (m.type === 'reset') { loadAll(); return; }
+    if (m.hospitals) state.hospitals = m.hospitals;
+    if (m.type === 'alert_created') {
+      upsertAlert(m.alert);
+      const watching = state.erHospital === 'all' || String(m.alert.hospital_id) === state.erHospital;
+      if (watching) { toast(`Incoming ${m.alert.severity.toLowerCase()} case at ${m.alert.hospital_name}: ${m.alert.suspected_condition}`, 'error'); if (state.tab === 'er') beep(); }
+      renderAll();
+      if (state.tab === 'er') setTimeout(() => $('#al-' + m.alert.alert_id)?.classList.add('flash'), 30);
+    } else if (m.type === 'alert_updated') { upsertAlert(m.alert); renderAll(); }
+    else if (m.type === 'beds_updated') { renderAll(); rerank(); }
+    if (m.hospitals && m.type !== 'beds_updated') { renderAll(); rerank(); }
+  };
+}
+
+renderAll(); connect(); loadAll();
+})();
+</script>
+</body>
+</html>

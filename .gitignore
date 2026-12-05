@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+dispatch.db
+dispatch.db-wal
+dispatch.db-shm
