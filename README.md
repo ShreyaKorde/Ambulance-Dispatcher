@@ -108,3 +108,7 @@ flowchart LR
 - The route line optionally fetches road geometry from the public OSRM demo server and falls back to a straight line.
   ETAs always come from the deterministic estimate above.
 - Bed reservation uses a conditional `UPDATE ... WHERE available > 0`, so two paramedics cannot take the last bed.
+
+- ## preview
+- <img width="1883" height="913" alt="Screenshot 2026-12-05 194828" src="https://github.com/user-attachments/assets/188f5399-b15e-4227-be43-b18ba988a866" />
+
